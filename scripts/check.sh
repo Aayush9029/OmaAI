@@ -3,10 +3,9 @@ set -euo pipefail
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 
-bash -n \
-  "${project_dir}/install.sh" \
-  "${project_dir}/bin/omaai" \
-  "${project_dir}/bin/omaai-server"
+for script in install.sh bin/omaai bin/omaai-server; do
+  bash -n "${project_dir}/${script}"
+done
 jq empty "${project_dir}/manifest.json"
 
 if command -v omarchy >/dev/null 2>&1; then

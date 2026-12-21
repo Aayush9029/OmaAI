@@ -4,6 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import qs.Ui as Ui
 
@@ -39,7 +40,7 @@ Panel {
 
   readonly property bool running: snapshot.running === true
   readonly property bool ready: snapshot.ready === true
-  readonly property color foreground: bar ? bar.foreground : Color.foreground
+  readonly property color foreground: Commons.Color.popups.text
   readonly property color muted: Qt.darker(foreground, 1.4)
 
   function commandFor(args) {
@@ -65,6 +66,10 @@ Panel {
     if (lastError !== "") return "OmaAI unavailable"
     if (desiredPower === 0) return "Turning off"
     if (desiredPower === 1) return "Turning on"
+    if (snapshot.modelState === "loading") return "Model loading"
+    if (snapshot.modelState === "sleeping") return "Model asleep"
+    if (snapshot.modelState === "failed") return "Model failed"
+    if (ready && snapshot.router && snapshot.modelState !== "loaded") return "Server ready"
     if (ready) return "Model ready"
     if (running) return "Model loading"
     if (String(snapshot.state) === "failed") return "Model failed"
@@ -272,7 +277,7 @@ Panel {
           }
           NativeButton {
             Layout.fillWidth: true
-            text: "Open UI"
+            text: app.snapshot.router ? "Models & chat" : "Open UI"
             iconText: "󰖟"
             cursorIndex: 2
             enabled: app.ready && !app.busy
@@ -307,7 +312,7 @@ Panel {
           width: parent.width
           textFormat: Text.PlainText
           text: app.actionError || app.lastError
-          color: app.bar ? app.bar.urgent : Color.foreground
+          color: Commons.Color.urgent
           wrapMode: Text.Wrap
           font.family: app.fontFamily
           font.pixelSize: Style.font.caption
@@ -341,7 +346,7 @@ Panel {
       Layout.alignment: Qt.AlignVCenter
       implicitHeight: Math.max(Style.space(4), Math.round(Style.spacing.controlHeight * 0.14))
       radius: height / 2
-      color: Style.selectedFillFor(app.foreground, Color.accent)
+      color: Style.selectedFillFor(app.foreground, Commons.Color.accent)
 
       Rectangle {
         anchors.left: parent.left

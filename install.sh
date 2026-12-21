@@ -9,7 +9,7 @@ if [[ -z "${model_path}" || "${model_path}" == "-h" || "${model_path}" == "--hel
   exit 0
 fi
 
-for required_command in llama-server curl openssl systemctl omarchy omarchy-shell wl-copy; do
+for required_command in llama-server curl jq openssl systemctl omarchy omarchy-shell wl-copy; do
   command -v "${required_command}" >/dev/null 2>&1 || {
     echo "Missing ${required_command}. Install llama.cpp and run this on Omarchy." >&2
     exit 1
@@ -36,8 +36,10 @@ mkdir -p \
 install -m 0755 "${project_dir}/bin/omaai" "${HOME}/.local/bin/omaai"
 install -m 0755 "${project_dir}/bin/omaai-server" "${HOME}/.local/bin/omaai-server"
 install -m 0644 "${project_dir}/systemd/omaai.service" "${HOME}/.config/systemd/user/omaai.service"
-install -m 0644 "${project_dir}/manifest.json" "${plugins_dir}/${plugin_id}/manifest.json"
-install -m 0644 "${project_dir}/omarchy/Panel.qml" "${plugins_dir}/${plugin_id}/omarchy/Panel.qml"
+if [[ ! "${project_dir}" -ef "${plugins_dir}/${plugin_id}" ]]; then
+  install -m 0644 "${project_dir}/manifest.json" "${plugins_dir}/${plugin_id}/manifest.json"
+  install -m 0644 "${project_dir}/omarchy/Panel.qml" "${plugins_dir}/${plugin_id}/omarchy/Panel.qml"
+fi
 
 api_key_path="${HOME}/.config/omaai/api-key"
 [[ -s "${api_key_path}" ]] || openssl rand -hex 24 >"${api_key_path}"

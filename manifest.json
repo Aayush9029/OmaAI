@@ -5,7 +5,7 @@
   "version": "0.1.1",
   "author": "Aayush Pokharel",
   "license": "MIT",
-  "description": "Control a local llama.cpp model from the Omarchy bar.",
+  "description": "Control local llama.cpp models from the Omarchy bar.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "OmaAI",
-    "description": "Control a local llama.cpp model from the Omarchy bar.",
+    "description": "Control local llama.cpp models from the Omarchy bar.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",

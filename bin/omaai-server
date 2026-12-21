@@ -8,16 +8,40 @@ set -a
 source "${config_path}"
 set +a
 
-exec "${OMAAI_LLAMA_SERVER}" \
+server_args=(
+  --host "${OMAAI_HOST:-127.0.0.1}"
+  --port "${OMAAI_PORT:-8080}"
+  --api-key-file "${OMAAI_API_KEY_FILE}"
+)
+if [[ -n "${OMAAI_MCP_CONFIG:-}" && -r "${OMAAI_MCP_CONFIG}" ]]; then
+  server_args+=(--mcp-servers-config "${OMAAI_MCP_CONFIG}")
+fi
+
+if [[ -n "${OMAAI_MODELS_PRESET:-}" ]]; then
+  [[ -s "${OMAAI_MODELS_PRESET}" ]] || { echo "Missing ${OMAAI_MODELS_PRESET}" >&2; exit 1; }
+  # Router CLI options override every model's own preset.
+  exec "${OMAAI_LLAMA_SERVER}" "${server_args[@]}" \
+    --models-preset "${OMAAI_MODELS_PRESET}" --models-max 1
+fi
+
+if [[ -n "${OMAAI_MMPROJ:-}" ]]; then
+  server_args+=(--mmproj "${OMAAI_MMPROJ}")
+fi
+if [[ -n "${OMAAI_REASONING:-}" ]]; then
+  server_args+=(--reasoning "${OMAAI_REASONING}")
+else
+  server_args+=(--chat-template-kwargs '{"enable_thinking":false}')
+fi
+
+parallel="${OMAAI_PARALLEL:-1}"
+context="${OMAAI_CONTEXT:-32768}"
+exec "${OMAAI_LLAMA_SERVER}" "${server_args[@]}" \
   --model "${OMAAI_MODEL}" \
-  --host "${OMAAI_HOST:-127.0.0.1}" \
-  --port "${OMAAI_PORT:-8080}" \
-  --api-key-file "${OMAAI_API_KEY_FILE}" \
-  --alias omaai \
+  --alias "${OMAAI_ALIASES:-omaai}" \
   --n-gpu-layers 999 \
-  --ctx-size "${OMAAI_CONTEXT:-32768}" \
-  --parallel 1 \
+  --ctx-size "$((context * parallel))" \
+  --parallel "${parallel}" \
   --flash-attn on \
   --jinja \
-  --chat-template-kwargs '{"enable_thinking":false}' \
-  --cache-prompt
+  --cache-prompt \
+  "${OMAAI_SERVER_ARGS[@]}"

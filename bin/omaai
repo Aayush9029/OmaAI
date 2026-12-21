@@ -9,8 +9,6 @@ set -a
 source "${config_path}"
 set +a
 
-api_key="$(<"${OMAAI_API_KEY_FILE}")"
-
 lan_ip() {
   ip -4 -o addr show scope global 2>/dev/null \
     | awk '$2 != "tailscale0" { split($4, address, "/"); print address[1]; exit }'
@@ -22,6 +20,9 @@ tailscale_ip() {
 }
 
 url_for() {
+  if [[ "${OMAAI_HOST:-127.0.0.1}" == "127.0.0.1" && "${1:-local}" != local ]]; then
+    return 1
+  fi
   case "${1:-local}" in
     local) printf 'http://127.0.0.1:%s/v1' "${OMAAI_PORT:-8080}" ;;
     lan)
@@ -37,6 +38,44 @@ url_for() {
   esac
 }
 
+model_status() {
+  if [[ -z "${OMAAI_MODELS_PRESET:-}" ]]; then
+    local size context
+    size="$(stat -c %s -- "${OMAAI_MODEL}" | awk '{ printf "%.1f", $1/1073741824 }')"
+    context="${OMAAI_CONTEXT:-32768}"
+    if (( ${OMAAI_PARALLEL:-1} > 1 )); then
+      context="${OMAAI_PARALLEL} × ${context}"
+    fi
+    jq -cn --arg model "${OMAAI_MODEL_LABEL:-$(basename -- "${OMAAI_MODEL}" .gguf)}" \
+      --arg details "${size} GiB · ${context} context · Vulkan" '{model: $model, details: $details}'
+    return
+  fi
+
+  if [[ "$ready" != true ]]; then
+    printf '%s\n' '{"model":"Local models","details":"One model at a time","router":true}'
+    return
+  fi
+
+  # Only /models is passive. A model-specific /props request can wake or switch weights.
+  printf 'Authorization: Bearer %s\n' "$(<"${OMAAI_API_KEY_FILE}")" \
+    | curl -qfs --noproxy '*' --max-time 2 --max-filesize 4194304 --header @- \
+      "http://127.0.0.1:${OMAAI_PORT:-8080}/models" \
+    | jq -ce '
+      .data | arrays | map(select(.status.value != "incomplete" and .status.value != "downloading"))
+      | (map(select(.status.value == "loaded" or .status.value == "loading"))[0]
+         // map(select(.status.value == "sleeping"))[0]
+         // map(select(.status.failed))[0]) as $current
+      | (if length == 1 then "1 model" else "\(length) models" end) as $count
+      | {router: true,
+         modelState: (if $current.status.failed then "failed" else $current.status.value // "idle" end),
+         model: ($current.id // "No model loaded"),
+         details: (if $current == null then $count + " · One at a time"
+                   else [
+                     ($current.meta.size | numbers | "\(. / 1073741824 * 10 | round / 10) GiB"),
+                     ($current.context_length | numbers | "\(.) context"), $count
+                   ] | join(" · ") end)}'
+}
+
 status_json() {
   active=false
   ready=false
@@ -46,7 +85,7 @@ status_json() {
     active=true
     state="loading"
     pid="$(systemctl --user show "${service_name}" --property MainPID --value)"
-    if curl -fsS --max-time 1 -H "Authorization: Bearer ${api_key}" \
+    if curl -qfsS --noproxy '*' --max-time 1 \
       "http://127.0.0.1:${OMAAI_PORT:-8080}/health" >/dev/null 2>&1; then
       ready=true
       state="ready"
@@ -74,9 +113,6 @@ status_json() {
   done
   vram_total_gib="$(awk -v value="${vram_total_bytes}" 'BEGIN { printf "%.1f", value/1073741824 }')"
   vram_used_gib="$(awk -v value="${vram_used_bytes}" 'BEGIN { printf "%.1f", value/1073741824 }')"
-  model_size_gib="$(awk -v value="$(stat -c %s "${OMAAI_MODEL}")" 'BEGIN { printf "%.1f", value/1073741824 }')"
-  model_name="$(basename "${OMAAI_MODEL}" .gguf)"
-
   lan_url=""
   tailscale_url=""
   if [[ "${OMAAI_HOST:-127.0.0.1}" != "127.0.0.1" ]]; then
@@ -84,11 +120,15 @@ status_json() {
     tailscale_url="$(url_for tailscale 2>/dev/null || true)"
   fi
 
-  printf '{"state":"%s","running":%s,"ready":%s,"pid":%s,"localUrl":"%s","lanUrl":"%s","tailscaleUrl":"%s","model":"%s","details":"%s GB · %s context · Vulkan","ramUsedGiB":%s,"ramTotalGiB":%s,"gpuPercent":%s,"vramUsedGiB":%s,"vramTotalGiB":%s}\n' \
-    "${state}" "${active}" "${ready}" "${pid:-0}" "$(url_for local)" \
-    "${lan_url}" "${tailscale_url}" \
-    "${model_name}" "${model_size_gib}" "${OMAAI_CONTEXT:-32768}" \
-    "${ram_used_gib}" "${ram_total_gib}" "${gpu_percent}" "${vram_used_gib}" "${vram_total_gib}"
+  local profile
+  profile="$(model_status)" || profile='{"router":true,"model":"Model status unavailable","details":"Check the model server","modelState":"unknown"}'
+  jq -cn --argjson profile "$profile" \
+    --arg state "$state" --argjson running "$active" --argjson ready "$ready" --argjson pid "${pid:-0}" \
+    --arg localUrl "$(url_for local)" --arg lanUrl "$lan_url" --arg tailscaleUrl "$tailscale_url" \
+    --argjson ramUsedGiB "$ram_used_gib" --argjson ramTotalGiB "$ram_total_gib" \
+    --argjson gpuPercent "$gpu_percent" --argjson vramUsedGiB "$vram_used_gib" --argjson vramTotalGiB "$vram_total_gib" \
+    '$profile + {$state, $running, $ready, $pid, $localUrl, $lanUrl, $tailscaleUrl,
+                 $ramUsedGiB, $ramTotalGiB, $gpuPercent, $vramUsedGiB, $vramTotalGiB}'
 }
 
 notify_copy() {
@@ -118,7 +158,11 @@ case "${1:-status}" in
     notify_copy "${endpoint^} URL"
     ;;
   copy-key)
-    printf '%s' "${api_key}" | wl-copy
+    if [[ -n "${OMAAI_CREDENTIAL:-}" ]]; then
+      systemd-creds --user --name="${OMAAI_API_KEY_FILE##*/}" decrypt "${OMAAI_CREDENTIAL}" - | tr -d '\r\n' | wl-copy
+    else
+      tr -d '\r\n' < "${OMAAI_API_KEY_FILE}" | wl-copy
+    fi
     notify_copy "API key"
     ;;
   *) echo "Usage: omaai {status|start|stop|restart|toggle|open|copy-url local|lan|tailscale|copy-key}" >&2; exit 2 ;;

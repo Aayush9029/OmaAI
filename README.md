@@ -4,11 +4,11 @@
 
 <h1 align="center">OmaAI</h1>
 
-<p align="center">A small Omarchy menu-bar controller for an existing llama.cpp model.</p>
+<p align="center">Control local llama.cpp models from the Omarchy bar.</p>
 
 ## Install
 
-Install llama.cpp and provide an existing GGUF model:
+Install llama.cpp and point OmaAI at a local GGUF file.
 
 ```bash
 git clone https://github.com/Aayush9029/OmaAI.git
@@ -23,15 +23,37 @@ omaai status
 omaai start|stop|restart
 ```
 
-The Omarchy sparkle controls the model and shows its endpoints, API key, RAM, GPU, and VRAM use.
+Click the sparkle in the Omarchy bar to start or stop the server and see the active model, endpoints and resource use. Choose **Copy API key** in the panel if the web UI prompts for it.
 
-The OpenAI-compatible API uses:
+The default OpenAI-compatible endpoint is `http://127.0.0.1:8080/v1`. Send requests to model `omaai`.
 
-```text
-Base URL: http://127.0.0.1:8080/v1
-Model:    omaai
-API key:  ~/.config/omaai/api-key
+## Switch models
+
+Use a llama.cpp build with [router support](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#using-multiple-models). Create `~/.config/omaai/models.ini` with absolute paths to your GGUF files. For a split model, point to the first shard.
+
+```ini
+version = 1
+
+[*]
+n-gpu-layers = 999
+flash-attn = on
+parallel = 1
+ctx-size = 32768
+
+[general]
+model = /path/to/general.gguf
+alias = omaai
+
+[writer]
+model = /path/to/writer.gguf
+ctx-size = 4096
 ```
+
+Set `OMAAI_MODELS_PRESET="$HOME/.config/omaai/models.ini"` in `~/.config/omaai/env`. Run `systemctl --user try-restart omaai.service` to apply it to a running server without changing your login preference.
+
+Choose **Models & chat** in the panel, then select a model next to the message box. API clients can use a section name or alias. Models load on demand. The router finishes active requests and unloads the previous model before loading the next one. The panel can show **Server ready** while no model is loaded.
+
+Keep context size, GPU settings, templates and sampling options in the preset. To return to the original single model, remove the `OMAAI_MODELS_PRESET` line and restart the service.
 
 ## What gets installed
 
@@ -42,12 +64,12 @@ API key:  ~/.config/omaai/api-key
 ~/.config/omaai/                                       model path, private API key and settings
 ```
 
-The native power switch remembers your choice: turning it on loads the model and enables it at login; turning it off unloads it and keeps it off after a restart. New installations start off. Reinstalling preserves the service’s on/off preference.
+The power switch remembers your choice. Turning it on starts the server and enables it at login. Turning it off unloads the model and keeps the server off after a restart. New installations start off. Reinstalling preserves this preference.
 
 The panel follows the Omarchy theme and supports arrow keys (or h/j/k/l), Tab, Enter/Space, and Escape.
 
 ## Hardware profile
 
-The launcher uses full GPU offload, Flash Attention, and one 32K-context slot. It is tested on a Framework Desktop Ryzen AI Max+ 395 / Radeon 8060S, but works with any llama.cpp-supported GPU.
+The single-model default uses full GPU offload, Flash Attention, and one 32K-context slot. It is tested on a Framework Desktop Ryzen AI Max+ 395 / Radeon 8060S, but works with any llama.cpp-supported GPU.
 
 Built on [llama.cpp](https://github.com/ggml-org/llama.cpp). OmaAI does not download or redistribute model weights.
