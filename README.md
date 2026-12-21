@@ -23,7 +23,7 @@ omaai status
 omaai start|stop|restart
 ```
 
-Click the sparkle in the Omarchy bar to start or stop the server and see the active model, endpoints and resource use. Choose **Copy API key** in the panel if the web UI prompts for it.
+Click the sparkle in the Omarchy bar to start or stop the server and see the active model, endpoints and resource use. Choose **Open chat** to start a conversation. If the web app asks for a key, use **Copy API key** in the panel.
 
 The default OpenAI-compatible endpoint is `http://127.0.0.1:8080/v1`. Send requests to model `omaai`.
 
@@ -51,7 +51,16 @@ ctx-size = 4096
 
 Set `OMAAI_MODELS_PRESET="$HOME/.config/omaai/models.ini"` in `~/.config/omaai/env`. Run `systemctl --user try-restart omaai.service` to apply it to a running server without changing your login preference.
 
-Choose **Models & chat** in the panel, then select a model next to the message box. API clients can use a section name or alias. Models load on demand. The router finishes active requests and unloads the previous model before loading the next one. The panel can show **Server ready** while no model is loaded.
+With the server running, click a row under **Models** or use the arrow keys and press Enter. The router finishes active requests and unloads the previous model before loading the next one. **Open chat** starts a new chat with the selected model. Existing tabs keep their own selection.
+
+You can also switch from the terminal. With the example preset above, these commands load the writer and open it in the web app.
+
+```bash
+omaai switch writer
+omaai open
+```
+
+The panel follows model changes made by the web app and API clients. Clients can request a section name or alias. Selecting a model leaves the server’s login preference unchanged.
 
 Keep context size, GPU settings, templates and sampling options in the preset. To return to the original single model, remove the `OMAAI_MODELS_PRESET` line and restart the service.
 

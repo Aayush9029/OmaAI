@@ -38,6 +38,45 @@ url_for() {
   esac
 }
 
+router_request() {
+  local path="$1" timeout="$2"
+  shift 2
+  [[ -r "${OMAAI_API_KEY_FILE}" ]] || return 1
+  printf 'Authorization: Bearer %s\n' "$(<"${OMAAI_API_KEY_FILE}")" \
+    | curl -qfs --noproxy '*' --max-time "$timeout" --max-filesize 4194304 --header @- \
+      "http://127.0.0.1:${OMAAI_PORT:-8080}/$path" "$@"
+}
+
+router_models() {
+  router_request models 2 | jq -ce '
+    .data | arrays | map(
+      select(.id | strings | length > 0) |
+      select(.status.value | IN("loaded", "loading", "sleeping", "unloaded", "failed")) |
+      {id, state: (if .status.failed then "failed" else .status.value end),
+       details: [
+         (.meta.size | numbers | select(. > 0) | "\(. / 1073741824 * 10 | round / 10) GiB"),
+         (.context_length | numbers | select(. > 0)
+          | if . % 1024 == 0 then "\(. / 1024)K context" else "\(.) context" end)
+       ] | join(" · ")})'
+}
+
+require_model() {
+  [[ -n "${OMAAI_MODELS_PRESET:-}" ]] || { echo "Model switching is unavailable." >&2; return 1; }
+  systemctl --user is-active --quiet "${service_name}" || { echo "Turn on OmaAI first." >&2; return 1; }
+  local models
+  models="$(router_models)" || { echo "Could not list models." >&2; return 1; }
+  jq -e --arg id "$1" 'any(.[]; .id == $id)' <<<"$models" >/dev/null \
+    || { echo "Unknown model." >&2; return 1; }
+}
+
+switch_model() {
+  require_model "$1"
+  # Tokenization waits for the router and wakes sleeping models without generating a reply.
+  router_request tokenize 900 --json "$(jq -cn --arg model "$1" '{$model, content: ""}')" \
+    | jq -e '.tokens | arrays' >/dev/null \
+    || { echo "Could not load the model." >&2; return 1; }
+}
+
 model_status() {
   if [[ -z "${OMAAI_MODELS_PRESET:-}" ]]; then
     local size context
@@ -52,28 +91,20 @@ model_status() {
   fi
 
   if [[ "$ready" != true ]]; then
-    printf '%s\n' '{"model":"Local models","details":"One model at a time","router":true}'
+    printf '%s\n' '{"model":"Local models","details":"One model at a time","router":true,"models":[]}'
     return
   fi
 
-  # Only /models is passive. A model-specific /props request can wake or switch weights.
-  printf 'Authorization: Bearer %s\n' "$(<"${OMAAI_API_KEY_FILE}")" \
-    | curl -qfs --noproxy '*' --max-time 2 --max-filesize 4194304 --header @- \
-      "http://127.0.0.1:${OMAAI_PORT:-8080}/models" \
-    | jq -ce '
-      .data | arrays | map(select(.status.value != "incomplete" and .status.value != "downloading"))
-      | (map(select(.status.value == "loaded" or .status.value == "loading"))[0]
-         // map(select(.status.value == "sleeping"))[0]
-         // map(select(.status.failed))[0]) as $current
+  router_models | jq -ce '
+      (map(select(.state == "loaded" or .state == "loading"))[0]
+         // map(select(.state == "sleeping"))[0]
+         // map(select(.state == "failed"))[0]) as $current
       | (if length == 1 then "1 model" else "\(length) models" end) as $count
-      | {router: true,
-         modelState: (if $current.status.failed then "failed" else $current.status.value // "idle" end),
+      | {router: true, models: .,
+         modelState: ($current.state // "idle"),
          model: ($current.id // "No model loaded"),
          details: (if $current == null then $count + " · One at a time"
-                   else [
-                     ($current.meta.size | numbers | "\(. / 1073741824 * 10 | round / 10) GiB"),
-                     ($current.context_length | numbers | "\(.) context"), $count
-                   ] | join(" · ") end)}'
+                   else [$current.details, $count] | map(select(length > 0)) | join(" · ") end)}'
 }
 
 status_json() {
@@ -121,14 +152,14 @@ status_json() {
   fi
 
   local profile
-  profile="$(model_status)" || profile='{"router":true,"model":"Model status unavailable","details":"Check the model server","modelState":"unknown"}'
-  jq -cn --argjson profile "$profile" \
+  profile="$(model_status)" || profile='{"router":true,"models":[],"model":"Model status unavailable","details":"Check the model server","modelState":"unknown"}'
+  jq -c \
     --arg state "$state" --argjson running "$active" --argjson ready "$ready" --argjson pid "${pid:-0}" \
     --arg localUrl "$(url_for local)" --arg lanUrl "$lan_url" --arg tailscaleUrl "$tailscale_url" \
     --argjson ramUsedGiB "$ram_used_gib" --argjson ramTotalGiB "$ram_total_gib" \
     --argjson gpuPercent "$gpu_percent" --argjson vramUsedGiB "$vram_used_gib" --argjson vramTotalGiB "$vram_total_gib" \
-    '$profile + {$state, $running, $ready, $pid, $localUrl, $lanUrl, $tailscaleUrl,
-                 $ramUsedGiB, $ramTotalGiB, $gpuPercent, $vramUsedGiB, $vramTotalGiB}'
+    '. + {$state, $running, $ready, $pid, $localUrl, $lanUrl, $tailscaleUrl,
+          $ramUsedGiB, $ramTotalGiB, $gpuPercent, $vramUsedGiB, $vramTotalGiB}' <<<"$profile"
 }
 
 notify_copy() {
@@ -150,7 +181,18 @@ case "${1:-status}" in
       systemctl --user enable --now "${service_name}"
     fi
     ;;
-  open) omarchy-launch-browser "http://127.0.0.1:${OMAAI_PORT:-8080}" ;;
+  switch)
+    [[ $# == 2 && -n "${2:-}" ]] || { echo "Usage: omaai switch <model-id>" >&2; exit 2; }
+    switch_model "$2"
+    ;;
+  open)
+    url="http://127.0.0.1:${OMAAI_PORT:-8080}"
+    if [[ -n "${OMAAI_MODELS_PRESET:-}" ]] && systemctl --user is-active --quiet "${service_name}"; then
+      selected="$(router_models | jq -r 'first(.[] | select(.state | IN("loaded", "loading", "sleeping")) | .id | @uri) // empty')" || selected=""
+      if [[ -n "$selected" ]]; then url+="/?model=$selected"; fi
+    fi
+    omarchy-launch-browser "$url"
+    ;;
   copy-url)
     endpoint="${2:-local}"
     url="$(url_for "${endpoint}")"
@@ -165,5 +207,5 @@ case "${1:-status}" in
     fi
     notify_copy "API key"
     ;;
-  *) echo "Usage: omaai {status|start|stop|restart|toggle|open|copy-url local|lan|tailscale|copy-key}" >&2; exit 2 ;;
+  *) echo "Usage: omaai {status|start|stop|restart|toggle|switch <model-id>|open|copy-url local|lan|tailscale|copy-key}" >&2; exit 2 ;;
 esac
